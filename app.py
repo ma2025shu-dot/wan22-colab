@@ -1,5 +1,5 @@
 import subprocess, time, requests
-API = "http://127.0.0.1:8188"
+API = "http://127.0.0.1:8188/api"
 def alive():
     try: return requests.get(API + "/system_stats", timeout=2).ok
     except Exception: return False
@@ -94,12 +94,18 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, progres
             raise gr.Error(r.text[:1500])
         pid = r.json()["prompt_id"]
         began = time.time()
+        fails = 0
         while True:
-            hist = requests.get(f"{API}/history/{pid}", timeout=60).json()
+            try:
+                hist = requests.get(f"{API}/history/{pid}", timeout=60).json()
+                fails = 0
+            except requests.RequestException:
+                hist = {}
+                fails += 1
+                if fails >= 10:
+                    raise gr.Error("ComfyUIから応答がありません。/content/comfy.log を確認してください")
             if pid in hist:
                 break
-            if not alive():
-                raise gr.Error("ComfyUIが停止しました。セルを実行し直してください")
             if time.time() - began > 3600:
                 requests.post(API + "/interrupt", timeout=10)
                 raise gr.Error("1時間を超えたため中止しました")
