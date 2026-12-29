@@ -1,5 +1,14 @@
 import subprocess, time, requests
 API = "http://127.0.0.1:8188/api"
+from huggingface_hub import hf_hub_download
+import os, shutil
+INTERP = {"なし(16fps)": None, "2倍・速い(32fps)": "rife_v4.26.safetensors", "2倍・FILM(32fps)": "film_net_fp16.safetensors"}
+os.makedirs("/content/ComfyUI/models/frame_interpolation", exist_ok=True)
+for n in filter(None, INTERP.values()):
+    dst = "/content/ComfyUI/models/frame_interpolation/" + n
+    if not os.path.exists(dst):
+        shutil.move(hf_hub_download("Comfy-Org/frame_interpolation", "frame_interpolation/" + n, local_dir="/content/dl"), dst)
+
 def alive():
     try: return requests.get(API + "/system_stats", timeout=2).ok
     except Exception: return False
@@ -32,7 +41,7 @@ def save_input(img, w, h):
 def node(cls, **inputs):
     return {"class_type": cls, "inputs": inputs}
 
-def build(start, end, prompt, negative, w, h, length, seed, prefix, fast):
+def build(start, end, prompt, negative, w, h, length, seed, prefix, fast, interp):
     g = {
       "clip": node("CLIPLoader", clip_name="umt5_xxl_fp8_e4m3fn_scaled.safetensors", type="wan"),
       "vae": node("VAELoader", vae_name="wan_2.1_vae.safetensors"),
@@ -64,7 +73,12 @@ def build(start, end, prompt, negative, w, h, length, seed, prefix, fast):
     g["s2"] = node("KSamplerAdvanced", model=["shift_low", 0], latent_image=["s1", 0], add_noise="disable",
                    noise_seed=seed, start_at_step=half, end_at_step=steps, return_with_leftover_noise="disable", **base)
     g["dec"] = node("VAEDecode", samples=["s2", 0], vae=["vae", 0])
-    g["save"] = node("SaveImage", images=["dec", 0], filename_prefix=prefix + "/f")
+    images = ["dec", 0]
+    if interp:
+        g["im"] = node("FrameInterpolationModelLoader", model_name=interp)
+        g["fi"] = node("FrameInterpolate", interp_model=["im", 0], images=images, multiplier=2)
+        images = ["fi", 0]
+    g["save"] = node("SaveImage", images=images, filename_prefix=prefix + "/f")
     return g
 
 def error_text(entry):
@@ -76,7 +90,7 @@ def error_text(entry):
             return msg[:800]
     return "/content/comfy.log を確認してください"
 
-def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, progress=gr.Progress()):
+def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, smooth, progress=gr.Progress()):
     if img1 is None:
         raise gr.Error("開始画像を入れてください")
     area = {"速い(480p相当)": 832*480, "標準(640x640相当)": 640*640, "高画質(720p相当・重い)": 1280*720}[quality]
@@ -88,7 +102,8 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, progres
     end = save_input(img2, w, h) if img2 is not None else None
     frames = f"/content/ComfyUI/output/{job}"
     try:
-        g = build(start, end, prompt, negative, w, h, int(seconds) * 16 + 1, seed, job, mode.startswith("高速"))
+        g = build(start, end, prompt, negative, w, h, int(seconds) * 16 + 1, seed, job, mode.startswith("高速"), INTERP[smooth])
+        fps = 32 if INTERP[smooth] else 16
         r = requests.post(API + "/prompt", json={"prompt": g}, timeout=30)
         if not r.ok:
             raise gr.Error(r.text[:1500])
@@ -113,21 +128,18 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, progres
             time.sleep(3)
         if hist[pid]["status"]["status_str"] != "success":
             raise gr.Error(error_text(hist[pid]))
-        files = sorted(glob.glob(frames + "/*.png"))
-        with open(frames + "/list.txt", "w") as f:
-            f.writelines(f"file '{p}'\nduration 0.0625\n" for p in files)
         os.makedirs("/content/videos", exist_ok=True)
         name = time.strftime("%Y%m%d_%H%M%S", time.gmtime(time.time() + 9*3600)) + f"_seed{seed}"
         out = f"/content/videos/{name}.mp4"
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", frames + "/list.txt",
-                        "-r", "16", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", out], check=True)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-pattern_type", "glob", "-i", frames + "/*.png",
+                        "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", out], check=True)
     finally:
         shutil.rmtree(frames, ignore_errors=True)
         for n in (start, end):
             if n:
                 os.remove("/content/ComfyUI/input/" + n)
     info = dict(prompt=prompt, negative=negative, mode=mode, seconds=seconds, quality=quality,
-                size=f"{w}x{h}", seed=seed, end_image=end is not None)
+                size=f"{w}x{h}", seed=seed, end_image=end is not None, smooth=smooth)
     try:
         os.makedirs(STORE + "/videos", exist_ok=True)
         shutil.copy(out, f"{STORE}/videos/{name}.mp4")
@@ -144,19 +156,21 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, progres
 with gr.Blocks(title="画像から動画") as demo:
     with gr.Row():
         with gr.Column():
-            a = gr.Image(label="開始画像（必須）", type="pil")
-            b = gr.Image(label="終了画像（任意）", type="pil")
+            with gr.Row():
+                a = gr.Image(label="開始画像（必須）", type="pil", height=240)
+                b = gr.Image(label="終了画像（任意）", type="pil", height=240)
             p = gr.Textbox(label="動きの指示（英語推奨）", value="the character slowly smiles and blinks, hair swaying in the wind, camera slowly zooms in")
             ng = gr.Textbox(label="避けたい要素（高品質モードのみ有効）", value="low quality, blurry, distorted hands, extra fingers, static")
             mode = gr.Radio(["高速(4ステップ)", "高品質(20ステップ・時間がかかる)"], value="高速(4ステップ)", label="モード")
             sec = gr.Radio([4, 5], value=5, label="秒数")
             q = gr.Radio(["速い(480p相当)", "標準(640x640相当)", "高画質(720p相当・重い)"], value="速い(480p相当)", label="画質")
             sd = gr.Number(value=-1, label="シード（-1でランダム）", precision=0)
+            smooth = gr.Radio(list(INTERP), value="2倍・速い(32fps)", label="なめらかさ")
             btn = gr.Button("生成", variant="primary")
         with gr.Column():
-            v = gr.Video(label="完成した動画")
+            v = gr.Video(label="完成した動画", height=480)
             st = gr.Textbox(label="保存状況", interactive=False)
-    btn.click(generate, [a, b, p, ng, mode, sec, q, sd], [v, st])
+    btn.click(generate, [a, b, p, ng, mode, sec, q, sd, smooth], [v, st])
 
 password = secrets.token_urlsafe(9)
 print(f"ログイン ユーザー名: shu  パスワード: {password}", flush=True)
