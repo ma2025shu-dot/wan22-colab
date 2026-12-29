@@ -81,21 +81,18 @@ def build(start, end, prompt, negative, w, h, length, seed, prefix, fast, interp
     g["save"] = node("SaveImage", images=images, filename_prefix=prefix + "/f")
     return g
 
-_tr = None
 def to_english(text):
-    """日本語が含まれていれば英語に訳す（英語はそのまま）"""
-    global _tr
+    """日本語が含まれていれば英語に訳す。失敗したら原文のまま使う"""
     text = (text or "").strip()
     if not re.search(r"[ぁ-んァ-ヶ一-龠]", text):
         return text
-    if _tr is None:
-        from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
-        _tr = (AutoTokenizer.from_pretrained("staka/fugumt-ja-en"),
-               AutoModelForSeq2SeqLM.from_pretrained("staka/fugumt-ja-en"))
-    tok, model = _tr
-    parts = [p for p in re.split(r"[。\n]+", text) if p.strip()]
-    ids = model.generate(**tok(parts, return_tensors="pt", padding=True), max_new_tokens=120)
-    return ", ".join(t.rstrip(". ") for t in tok.batch_decode(ids, skip_special_tokens=True))
+    try:
+        from deep_translator import GoogleTranslator
+        return GoogleTranslator(source="ja", target="en").translate(text) or text
+    except Exception as e:
+        print("翻訳に失敗。日本語のまま使います:", e)
+        gr.Warning("翻訳できなかったので日本語のまま使います")
+        return text
 
 def build_talk(image, audio, prompt, negative, w, h, length, seed, prefix, fast, interp):
     g = {
@@ -296,16 +293,16 @@ with gr.Blocks(title="画像から動画") as demo:
                     b = gr.Image(label="終了画像（任意）", type="pil", height=240)
                 p = gr.Textbox(label="動きの指示（日本語OK）", value="キャラクターがゆっくり微笑んでまばたきする。髪が風で揺れる")
                 sec = gr.Radio([4, 5], value=5, label="秒数")
+                tr = gr.Button("英語に翻訳（指示欄を書き換え・手直し可）")
                 btn = gr.Button("生成", variant="primary")
             with gr.Tab("喋らせる"):
                 with gr.Row():
                     ti = gr.Image(label="キャラ画像", type="pil", height=240)
                     au = gr.Audio(label="音声（先頭5秒まで使用）", type="filepath")
                 tp = gr.Textbox(label="様子の指示（日本語OK）", value="女の子がカメラを見て話している")
+                ttr = gr.Button("英語に翻訳（指示欄を書き換え・手直し可）")
                 tbtn = gr.Button("喋らせる", variant="primary")
             with gr.Accordion("詳細設定（両方のタブに共通）", open=True):
-                en = gr.Textbox(label="英訳の確認", interactive=False)
-                tr = gr.Button("指示文の英訳を確認（動かすタブ）")
                 ng = gr.Textbox(label="避けたい要素（高品質モードのみ有効・日本語OK）", value=NEG)
                 mode = gr.Radio(MODES, value=MODES[0], label="モード")
                 q = gr.Radio(QUALITY, value=QUALITY[0], label="画質")
@@ -314,7 +311,8 @@ with gr.Blocks(title="画像から動画") as demo:
         with gr.Column():
             v = gr.Video(label="完成した動画", height=480)
             st = gr.Textbox(label="保存状況", interactive=False)
-    tr.click(to_english, p, en)
+    tr.click(to_english, p, p)
+    ttr.click(to_english, tp, tp)
     btn.click(generate, [a, b, p, ng, mode, sec, q, sd, smooth], [v, st], concurrency_id="gpu")
     tbtn.click(talk, [ti, au, tp, ng, mode, q, sd, smooth], [v, st], concurrency_id="gpu")
 

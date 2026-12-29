@@ -11,7 +11,7 @@ if not os.path.isdir("/content/ComfyUI"):
         run("git", "-C", "/content/ComfyUI", "fetch", "--depth", "1", "origin", commit)
         run("git", "-C", "/content/ComfyUI", "checkout", "-q", commit)
 run(sys.executable, "-m", "pip", "install", "-q", "-r", "/content/ComfyUI/requirements.txt")
-run(sys.executable, "-m", "pip", "install", "-q", "gradio", "huggingface_hub", "websocket-client")
+run(sys.executable, "-m", "pip", "install", "-q", "gradio", "huggingface_hub", "websocket-client", "deep-translator")
 
 import os, shutil
 from huggingface_hub import hf_hub_download
