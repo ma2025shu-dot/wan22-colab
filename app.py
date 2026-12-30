@@ -87,11 +87,13 @@ def to_english(text):
     if not re.search(r"[ぁ-んァ-ヶ一-龠]", text):
         return text
     try:
-        from deep_translator import GoogleTranslator
-        return GoogleTranslator(source="ja", target="en").translate(text) or text
+        r = requests.get("https://translate.googleapis.com/translate_a/single",
+                         params={"client": "gtx", "sl": "ja", "tl": "en", "dt": "t", "q": text}, timeout=15)
+        r.raise_for_status()
+        return "".join(x[0] for x in r.json()[0] if x[0]) or text
     except Exception as e:
         print("翻訳に失敗。日本語のまま使います:", e)
-        gr.Warning("翻訳できなかったので日本語のまま使います")
+        gr.Warning(f"翻訳できなかったので日本語のまま使います（{type(e).__name__}）")
         return text
 
 def build_talk(image, audio, prompt, negative, w, h, length, seed, prefix, fast, interp):
@@ -292,6 +294,38 @@ def create(img, end, audio, prompt, negative, mode, seconds, quality, seed, smoo
         return talk(img, audio, prompt, negative, mode, quality, seed, smooth, progress)
     return generate(img, end, prompt, negative, mode, seconds, quality, seed, smooth, progress)
 
+def mix(video, se, voice_vol, se_vol, se_start):
+    """生成済みの動画に効果音を重ねて音量を調整する（映像は作り直さない）"""
+    if not video:
+        raise gr.Error("先に動画を生成してください")
+    def probe(*args):
+        return subprocess.check_output(["ffprobe", "-v", "error", *args, "-of", "csv=p=0", video], text=True).strip()
+    duration = float(probe("-show_entries", "format=duration"))
+    has_voice = bool(probe("-select_streams", "a", "-show_entries", "stream=index"))
+    if not has_voice and not se:
+        raise gr.Error("音がありません。効果音を入れてください")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", video]
+    filters, labels = [], []
+    if has_voice:
+        filters.append(f"[0:a]aresample=44100,volume={voice_vol}[v]")
+        labels.append("[v]")
+    if se:
+        cmd += ["-i", se]
+        filters.append(f"[1:a]aresample=44100,volume={se_vol},adelay={int(se_start * 1000)}:all=1[s]")
+        labels.append("[s]")
+    join = f"amix=inputs={len(labels)}:duration=longest:normalize=0," if len(labels) > 1 else ""
+    filters.append("".join(labels) + join + "alimiter=limit=0.95:level=false,apad[a]")
+    name = os.path.splitext(os.path.basename(video))[0] + "_mix" + time.strftime("%H%M%S")
+    out = f"/content/videos/{name}.mp4"
+    subprocess.run(cmd + ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+                          "-c:a", "aac", "-t", f"{duration:.3f}", out], check=True)
+    try:
+        shutil.copy(out, f"{STORE}/videos/{name}.mp4")
+        status = f"ドライブに保存しました: wan22_i2v/videos/{name}.mp4"
+    except OSError as e:
+        status = f"ドライブへの保存に失敗しました。動画をダウンロードしてください（{e}）"
+    return out, status
+
 with gr.Blocks(title="画像から動画") as demo:
     with gr.Row():
         with gr.Column():
@@ -312,8 +346,16 @@ with gr.Blocks(title="画像から動画") as demo:
         with gr.Column():
             v = gr.Video(label="完成した動画", height=480)
             st = gr.Textbox(label="保存状況", interactive=False)
+            raw = gr.State()
+            with gr.Accordion("効果音と音量（生成の後で何度でも調整可）", open=False):
+                se = gr.Audio(label="効果音のファイル（任意）", type="filepath")
+                voice_vol = gr.Slider(0, 2, value=1, step=0.1, label="声の音量")
+                se_vol = gr.Slider(0, 2, value=0.6, step=0.1, label="効果音の音量")
+                se_start = gr.Slider(0, 5, value=0, step=0.1, label="効果音を鳴らし始める秒")
+                mbtn = gr.Button("音を合成")
     tr.click(to_english, p, p)
-    btn.click(create, [a, b, au, p, ng, mode, sec, q, sd, smooth], [v, st], concurrency_id="gpu")
+    btn.click(create, [a, b, au, p, ng, mode, sec, q, sd, smooth], [v, st], concurrency_id="gpu").success(lambda x: x, v, raw)
+    mbtn.click(mix, [raw, se, voice_vol, se_vol, se_start], [v, st])
 
 password = secrets.token_urlsafe(9)
 print(f"ログイン ユーザー名: shu  パスワード: {password}", flush=True)
