@@ -210,16 +210,22 @@ def encode(frames, fps, seed, audio=None, duration=None):
     subprocess.run(cmd + ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", out], check=True)
     return out, name
 
+def day_folder():
+    """日本時間の日付フォルダ（例: videos/2026-12-30）を作って返す"""
+    day = "videos/" + time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9*3600))
+    os.makedirs(f"{STORE}/{day}", exist_ok=True)
+    return day
+
 def store(out, name, info):
     try:
-        os.makedirs(STORE + "/videos", exist_ok=True)
-        shutil.copy(out, f"{STORE}/videos/{name}.mp4")
-        with open(f"{STORE}/videos/{name}.json", "w") as f:
+        day = day_folder()
+        shutil.copy(out, f"{STORE}/{day}/{name}.mp4")
+        with open(f"{STORE}/{day}/{name}.json", "w") as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
         commit = subprocess.check_output(["git", "-C", "/content/ComfyUI", "rev-parse", "HEAD"], text=True)
         with open(STORE + "/comfy_commit.txt", "w") as f:
             f.write(commit)
-        status = f"ドライブに保存しました: wan22_i2v/videos/{name}.mp4"
+        status = f"ドライブに保存しました: wan22_i2v/{day}/{name}.mp4"
     except OSError as e:
         status = f"ドライブへの保存に失敗しました。下の動画をダウンロードしてください（{e}）"
     return status + f"\n使った指示文: {info['prompt']}"
@@ -320,8 +326,9 @@ def mix(video, se, voice_vol, se_vol, se_start):
     subprocess.run(cmd + ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]", "-c:v", "copy",
                           "-c:a", "aac", "-t", f"{duration:.3f}", out], check=True)
     try:
-        shutil.copy(out, f"{STORE}/videos/{name}.mp4")
-        status = f"ドライブに保存しました: wan22_i2v/videos/{name}.mp4"
+        day = day_folder()
+        shutil.copy(out, f"{STORE}/{day}/{name}.mp4")
+        status = f"ドライブに保存しました: wan22_i2v/{day}/{name}.mp4"
     except OSError as e:
         status = f"ドライブへの保存に失敗しました。動画をダウンロードしてください（{e}）"
     return out, status
