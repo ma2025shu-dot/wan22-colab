@@ -41,7 +41,7 @@ def save_input(img, w, h):
 def node(cls, **inputs):
     return {"class_type": cls, "inputs": inputs}
 
-def build(start, end, prompt, negative, w, h, length, seed, prefix, fast, interp):
+def build(start, end, prompt, negative, w, h, length, seed, prefix, fast, interp, motion=False):
     g = {
       "clip": node("CLIPLoader", clip_name="umt5_xxl_fp8_e4m3fn_scaled.safetensors", type="wan"),
       "vae": node("VAELoader", vae_name="wan_2.1_vae.safetensors"),
@@ -72,6 +72,17 @@ def build(start, end, prompt, negative, w, h, length, seed, prefix, fast, interp
                    noise_seed=seed, start_at_step=0, end_at_step=half, return_with_leftover_noise="enable", **base)
     g["s2"] = node("KSamplerAdvanced", model=["shift_low", 0], latent_image=["s1", 0], add_noise="disable",
                    noise_seed=seed, start_at_step=half, end_at_step=steps, return_with_leftover_noise="disable", **base)
+    if motion:
+        # 最初の2ステップだけ高速化LoRAなし(cfgあり)で大きな動きを作り、残り4ステップはLoRAで仕上げる
+        common = dict(sampler_name="euler", scheduler="simple", steps=6,
+                      positive=["cond", 0], negative=["cond", 1], noise_seed=seed)
+        g["shift_raw"] = node("ModelSamplingSD3", model=["unet_high", 0], shift=5.0)
+        g["s0"] = node("KSamplerAdvanced", model=["shift_raw", 0], latent_image=["cond", 2], add_noise="enable",
+                       cfg=3.5, start_at_step=0, end_at_step=2, return_with_leftover_noise="enable", **common)
+        g["s1"] = node("KSamplerAdvanced", model=["shift_high", 0], latent_image=["s0", 0], add_noise="disable",
+                       cfg=1.0, start_at_step=2, end_at_step=4, return_with_leftover_noise="enable", **common)
+        g["s2"] = node("KSamplerAdvanced", model=["shift_low", 0], latent_image=["s1", 0], add_noise="disable",
+                       cfg=1.0, start_at_step=4, end_at_step=6, return_with_leftover_noise="disable", **common)
     g["dec"] = node("VAEDecode", samples=["s2", 0], vae=["vae", 0])
     images = ["dec", 0]
     if interp:
@@ -153,7 +164,7 @@ def run_graph(g, progress):
         if not r.ok:
             raise gr.Error(r.text[:1500])
         pid = r.json()["prompt_id"]
-        total = sum(n["inputs"]["steps"] // (2 if n["class_type"] == "KSamplerAdvanced" else 1)
+        total = sum(n["inputs"].get("end_at_step", n["inputs"]["steps"]) - n["inputs"].get("start_at_step", 0)
                     for n in g.values() if n["class_type"].startswith("KSampler"))
         steps, stage = {}, "準備中（モデル読み込み）"
         began = time.time()
@@ -250,7 +261,7 @@ def talk(img, audio, prompt, negative, mode, quality, seed, smooth, progress=gr.
     english = to_english(prompt)
     try:
         run_graph(build_talk(image, wav_name, english, to_english(negative), w, h, length, seed, job,
-                             mode.startswith("高速"), INTERP[smooth]), progress)
+                             not mode.startswith("高品質"), INTERP[smooth]), progress)
         out, name = encode(frames, 32 if INTERP[smooth] else 16, seed, wav, duration)
     finally:
         shutil.rmtree(frames, ignore_errors=True)
@@ -275,7 +286,7 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, smooth,
     japanese = prompt
     prompt, negative = to_english(prompt), to_english(negative)
     try:
-        g = build(start, end, prompt, negative, w, h, int(seconds) * 16 + 1, seed, job, mode.startswith("高速"), INTERP[smooth])
+        g = build(start, end, prompt, negative, w, h, int(seconds) * 16 + 1, seed, job, not mode.startswith("高品質"), INTERP[smooth], mode.startswith("動き重視"))
         fps = 32 if INTERP[smooth] else 16
         run_graph(g, progress)
         out, name = encode(frames, fps, seed)
@@ -289,7 +300,7 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, smooth,
     return out, store(out, name, info)
 
 QUALITY = ["速い(480p相当)", "標準(640x640相当)", "高画質(720p相当・重い)"]
-MODES = ["高速(4ステップ)", "高品質(20ステップ・時間がかかる)"]
+MODES = ["高速(4ステップ)", "動き重視(6ステップ・音声なし用)", "高品質(20ステップ・時間がかかる)"]
 NEG = "low quality, blurry, distorted hands, extra fingers, static"
 
 def create(img, end, audio, prompt, negative, mode, seconds, quality, seed, smooth, progress=gr.Progress()):
@@ -297,6 +308,9 @@ def create(img, end, audio, prompt, negative, mode, seconds, quality, seed, smoo
     if audio:
         if end is not None:
             gr.Warning("音声がある時は終了画像を使いません")
+        if mode.startswith("動き重視"):
+            gr.Warning("動き重視モードは音声なし用です。今回は高速で作ります")
+            mode = MODES[0]
         return talk(img, audio, prompt, negative, mode, quality, seed, smooth, progress)
     return generate(img, end, prompt, negative, mode, seconds, quality, seed, smooth, progress)
 
@@ -344,8 +358,8 @@ with gr.Blocks(title="画像から動画") as demo:
             sec = gr.Radio([4, 5], value=5, label="秒数（音声ありの時は音声の長さになります）")
             tr = gr.Button("英語に翻訳（指示欄を書き換え・手直し可）")
             btn = gr.Button("生成", variant="primary")
-            with gr.Accordion("詳細設定（両方のタブに共通）", open=True):
-                ng = gr.Textbox(label="避けたい要素（高品質モードのみ有効・日本語OK）", value=NEG)
+            with gr.Accordion("詳細設定", open=True):
+                ng = gr.Textbox(label="避けたい要素（動き重視・高品質で有効・日本語OK）", value=NEG)
                 mode = gr.Radio(MODES, value=MODES[0], label="モード")
                 q = gr.Radio(QUALITY, value=QUALITY[0], label="画質")
                 sd = gr.Number(value=-1, label="シード（-1でランダム）", precision=0)
