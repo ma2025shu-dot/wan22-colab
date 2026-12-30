@@ -284,24 +284,25 @@ QUALITY = ["速い(480p相当)", "標準(640x640相当)", "高画質(720p相当�
 MODES = ["高速(4ステップ)", "高品質(20ステップ・時間がかかる)"]
 NEG = "low quality, blurry, distorted hands, extra fingers, static"
 
+def create(img, end, audio, prompt, negative, mode, seconds, quality, seed, smooth, progress=gr.Progress()):
+    """音声があれば喋る動画、なければ動く動画を作る"""
+    if audio:
+        if end is not None:
+            gr.Warning("音声がある時は終了画像を使いません")
+        return talk(img, audio, prompt, negative, mode, quality, seed, smooth, progress)
+    return generate(img, end, prompt, negative, mode, seconds, quality, seed, smooth, progress)
+
 with gr.Blocks(title="画像から動画") as demo:
     with gr.Row():
         with gr.Column():
-            with gr.Tab("動かす"):
-                with gr.Row():
-                    a = gr.Image(label="開始画像（必須）", type="pil", height=240)
-                    b = gr.Image(label="終了画像（任意）", type="pil", height=240)
-                p = gr.Textbox(label="動きの指示（日本語OK）", value="キャラクターがゆっくり微笑んでまばたきする。髪が風で揺れる")
-                sec = gr.Radio([4, 5], value=5, label="秒数")
-                tr = gr.Button("英語に翻訳（指示欄を書き換え・手直し可）")
-                btn = gr.Button("生成", variant="primary")
-            with gr.Tab("喋らせる"):
-                with gr.Row():
-                    ti = gr.Image(label="キャラ画像", type="pil", height=240)
-                    au = gr.Audio(label="音声（先頭5秒まで使用）", type="filepath")
-                tp = gr.Textbox(label="様子の指示（日本語OK）", value="女の子がカメラを見て話している")
-                ttr = gr.Button("英語に翻訳（指示欄を書き換え・手直し可）")
-                tbtn = gr.Button("喋らせる", variant="primary")
+            with gr.Row():
+                a = gr.Image(label="画像（必須）", type="pil", height=240)
+                b = gr.Image(label="終了画像（任意・音声なしの時だけ）", type="pil", height=240)
+            au = gr.Audio(label="音声（任意・入れると喋ります／先頭5秒まで）", type="filepath")
+            p = gr.Textbox(label="動きや様子の指示（日本語OK）", value="キャラクターがゆっくり微笑んでまばたきする。髪が風で揺れる")
+            sec = gr.Radio([4, 5], value=5, label="秒数（音声ありの時は音声の長さになります）")
+            tr = gr.Button("英語に翻訳（指示欄を書き換え・手直し可）")
+            btn = gr.Button("生成", variant="primary")
             with gr.Accordion("詳細設定（両方のタブに共通）", open=True):
                 ng = gr.Textbox(label="避けたい要素（高品質モードのみ有効・日本語OK）", value=NEG)
                 mode = gr.Radio(MODES, value=MODES[0], label="モード")
@@ -312,9 +313,7 @@ with gr.Blocks(title="画像から動画") as demo:
             v = gr.Video(label="完成した動画", height=480)
             st = gr.Textbox(label="保存状況", interactive=False)
     tr.click(to_english, p, p)
-    ttr.click(to_english, tp, tp)
-    btn.click(generate, [a, b, p, ng, mode, sec, q, sd, smooth], [v, st], concurrency_id="gpu")
-    tbtn.click(talk, [ti, au, tp, ng, mode, q, sd, smooth], [v, st], concurrency_id="gpu")
+    btn.click(create, [a, b, au, p, ng, mode, sec, q, sd, smooth], [v, st], concurrency_id="gpu")
 
 password = secrets.token_urlsafe(9)
 print(f"ログイン ユーザー名: shu  パスワード: {password}", flush=True)
