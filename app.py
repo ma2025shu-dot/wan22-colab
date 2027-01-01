@@ -413,8 +413,8 @@ def generate(img1, img2, prompt, negative, mode, seconds, quality, seed, smooth,
 
 QUALITY = ["速い(480p相当)", "標準(640x640相当)", "高画質(720p相当・重い)"]
 MODES = ["高速(4ステップ)", "動き重視(6ステップ・音声なし用)", "高品質(20ステップ・時間がかかる)"]
-NEG = "low quality, blurry, distorted hands, extra fingers, static"
-
+NEG = ("static, still, frozen, slideshow, slow motion, morphing, extra fingers, "
+       "fused fingers, extra limbs, deformed hands, blurry, low quality")
 # 既存の3モードを基準にした汎用プリセット。
 # 数値は元コードの既定値を維持（画質改善の実測値ではない）。
 PRESETS = {
@@ -423,6 +423,24 @@ PRESETS = {
     "標準": dict(mode=MODES[0], quality=QUALITY[1], seconds=5),
     "動き重視": dict(mode=MODES[1], quality=QUALITY[0], seconds=5),
     "高品質": dict(mode=MODES[2], quality=QUALITY[1], seconds=5),
+    "騎乗位": dict(mode=MODES[1], quality=QUALITY[0], seconds=5, shift=6.5, steps=10, raw_steps=3, lora=0.75,
+                   prompt="騎乗位。腰を上下に振り、胸が揺れる。上半身は画面内に留まる。カメラ固定。"),
+    "背面騎乗位": dict(mode=MODES[1], quality=QUALITY[0], seconds=5, shift=6.5, steps=10, raw_steps=3, lora=0.75,
+                   prompt="背面騎乗位。腰を前後に動かす。背中と腰まで画面に入れる。カメラ固定。"),
+    "正常位": dict(mode=MODES[1], quality=QUALITY[0], seconds=5, shift=6.0, steps=10, raw_steps=3, lora=0.7,
+                   prompt="正常位。腰を前後に突き、肌が当たって揺れる。カメラ固定。"),
+    "バック": dict(mode=MODES[1], quality=QUALITY[0], seconds=5, shift=6.0, steps=10, raw_steps=3, lora=0.7,
+                   prompt="バック。後ろから激しく突かれる。髪と胸が揺れる。カメラ固定。"),
+    "駅弁/フルネルソン": dict(mode=MODES[1], quality=QUALITY[0], seconds=5, shift=5.5, steps=8, raw_steps=2, lora=0.6,
+                   prompt="抱え上げられた体位。空中で突かれる。全身を画面に入れる。カメラ固定。"),
+    "フェラ": dict(mode=MODES[1], quality=QUALITY[1], seconds=4, shift=4.5, steps=8, raw_steps=2, lora=0.5,
+                   prompt="フェラ。口を前後に動かし、頬をすぼめて上目遣い。カメラ固定。"),
+    "イマラチオ": dict(mode=MODES[1], quality=QUALITY[1], seconds=4, shift=4.5, steps=8, raw_steps=2, lora=0.6,
+                   prompt="イマラチオ。喉の奥まで咥え、鼻が股間に当たる。目が潤む。カメラ固定。"),
+    "手コキ": dict(mode=MODES[1], quality=QUALITY[1], seconds=4, shift=4.0, steps=8, raw_steps=2, lora=0.4,
+                   prompt="手コキ。手で上下にしごく。手とペニスの寄り。カメラ固定。"),
+    "手マン": dict(mode=MODES[1], quality=QUALITY[1], seconds=4, shift=4.0, steps=8, raw_steps=2, lora=0.4,
+                   prompt="手マン。指でかき回し、手首が速く動く。股間の寄り。カメラ固定。"),
 }
 MOTIONS = {
     "手を振る": "右手を顔の横で大きく2回振る。笑顔。",
@@ -445,14 +463,18 @@ def mode_defaults(mode):
 def apply_preset(name):
     # 手動では設定値に触れない。
     if name == "手動":
-        return tuple(gr.update() for _ in range(6))
+        return tuple(gr.update() for _ in range(8))
     p = PRESETS.get(name)
     if p is None:
         raise gr.Error("不明なプリセットです")
     shift, steps, raw_steps = mode_defaults(p["mode"])
     return (gr.update(value=p["mode"]), gr.update(value=p["quality"]),
-            gr.update(value=p["seconds"]), gr.update(value=shift),
-            gr.update(value=steps), gr.update(value=raw_steps))
+            gr.update(value=p["seconds"]),
+            gr.update(value=p.get("shift", shift)),
+            gr.update(value=p.get("steps", steps)),
+            gr.update(value=p.get("raw_steps", raw_steps)),
+            gr.update(value=p.get("lora", 0.8)),
+            gr.update(value=p["prompt"]) if "prompt" in p else gr.update())
 
 def apply_mode_defaults(mode):
     return tuple(gr.update(value=x) for x in mode_defaults(mode))
@@ -619,7 +641,7 @@ with gr.Blocks(title="画像から動画") as demo:
                 bgm = gr.Audio(label="BGMのファイル（任意）", type="filepath")
                 bgm_vol = gr.Slider(0, 1, value=0.3, step=0.05, label="BGMの音量")
                 mbtn = gr.Button("音を合成")
-    pr.change(apply_preset, pr, [mode, q, sec, shift_ctl, steps_ctl, raw_ctl])
+    pr.change(apply_preset, pr, [mode, q, sec, shift_ctl, steps_ctl, raw_ctl, ls, p])
     tpl.input(add_motion, [tpl, p], p)
     stop.click(cancel, None, None, queue=False)
     reuse.click(last_seed, raw, sd)
